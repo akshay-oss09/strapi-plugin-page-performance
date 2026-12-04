@@ -1,0 +1,15 @@
+{
+  "name": "strapi-plugin-page-performance",
+  "version": "1.0.0",
+  "description": "Google Search Console page performance inside the Strapi admin.",
+  "private": true,
+  "strapi": {
+    "kind": "plugin",
+    "name": "page-performance",
+    "displayName": "Page Performance",
+    "description": "Search clicks, impressions, CTR and rankings per page, from Google Search Console."
+  },
+  "peerDependencies": {
+    "@strapi/strapi": "^5.0.0"
+  }
+}
