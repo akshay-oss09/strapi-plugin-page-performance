@@ -9,7 +9,98 @@ const GSC_LABEL = 'Google Search Console';
 // the last complete day Google reports. DATA_LAG_DAYS is only a fallback if that lookup fails.
 const DATA_STATE = 'all';
 const DATA_LAG_DAYS = 3;
-const MAX_DAYS = 240; // current + previous period must fit in GSC's 16 months
+const MAX_DAYS = 480; // GSC keeps 16 months; for long ranges the previous period is partly empty
+
+/* ---- Search Console report options (mirrors the GSC Performance screen) */
+const SEARCH_TYPES = ['web', 'image', 'video', 'news', 'discover', 'googleNews'];
+const TABLE_DIMENSIONS = ['query', 'page', 'country', 'device', 'searchAppearance', 'date'];
+const FILTER_DIMENSIONS = ['query', 'page', 'country', 'device', 'searchAppearance'];
+const FILTER_OPERATORS = ['contains', 'equals', 'notContains', 'notEquals', 'includingRegex', 'excludingRegex'];
+
+/** Validates ?type=&filters=[...] from the admin UI into a GSC request fragment. */
+function parseReportQuery({ type, filters } = {}) {
+  const searchType = SEARCH_TYPES.includes(type) ? type : 'web';
+  let list = [];
+  if (filters) {
+    try {
+      list = typeof filters === 'string' ? JSON.parse(filters) : filters;
+    } catch (e) {
+      list = [];
+    }
+  }
+  const clean = (Array.isArray(list) ? list : [])
+    .filter(
+      (f) =>
+        f &&
+        FILTER_DIMENSIONS.includes(f.dimension) &&
+        FILTER_OPERATORS.includes(f.operator) &&
+        typeof f.expression === 'string' &&
+        f.expression.trim() !== ''
+    )
+    .slice(0, 10)
+    .map((f) => ({ dimension: f.dimension, operator: f.operator, expression: f.expression.trim().slice(0, 500) }));
+  return {
+    searchType,
+    filters: clean,
+    body: { type: searchType, ...(clean.length ? { dimensionFilterGroups: [{ groupType: 'and', filters: clean }] } : {}) },
+  };
+}
+
+const metricsOf = (r = {}) => ({
+  clicks: r.clicks || 0,
+  impressions: r.impressions || 0,
+  ctr: Number((((r.ctr || 0) * 100)).toFixed(2)),
+  position: r.position ? Number(r.position.toFixed(1)) : null,
+});
+
+/* ---- "24 hours" range: GSC hourly data (dataState HOURLY_ALL, grouped by hour, Pacific time keys) */
+const HOUR_MS = 60 * 60 * 1000;
+const isHourly = (days) => String(days) === '24h';
+
+/** Sums GSC rows: clicks/impressions added, CTR recomputed, position weighted by impressions. */
+function aggregate(rows) {
+  let c = 0;
+  let i = 0;
+  let pw = 0;
+  for (const r of rows) {
+    c += r.clicks || 0;
+    i += r.impressions || 0;
+    pw += (r.position || 0) * (r.impressions || 0);
+  }
+  return {
+    clicks: c,
+    impressions: i,
+    ctr: i > 0 ? Number(((c / i) * 100).toFixed(2)) : 0,
+    position: i > 0 ? Number((pw / i).toFixed(1)) : null,
+  };
+}
+
+/**
+ * The 24-hour window, like the GSC screen: it ends at the latest hour Google reports
+ * (the first incomplete hour when there is one); hours from that one on are partial.
+ */
+function hourWindow(rows, metadata) {
+  const incomplete = metadata?.firstIncompleteHour ? Date.parse(metadata.firstIncompleteHour) : null;
+  const times = rows.map((r) => Date.parse(r.keys[0])).filter((t) => !Number.isNaN(t));
+  let end = Math.max(-Infinity, ...times, incomplete ?? -Infinity);
+  if (!Number.isFinite(end)) end = Math.floor(Date.now() / HOUR_MS) * HOUR_MS - HOUR_MS;
+  const start = end - 23 * HOUR_MS;
+  return { start, end, prevStart: start - 24 * HOUR_MS, incomplete };
+}
+
+function hourlyDateRange(w) {
+  const day = (t) => new Date(t).toISOString().slice(0, 10);
+  return {
+    days: 1,
+    hourly: true,
+    startDate: day(w.start),
+    endDate: day(w.end),
+    prevStartDate: day(w.prevStart),
+    prevEndDate: day(w.start - HOUR_MS),
+    startHour: new Date(w.start).toISOString(),
+    endHour: new Date(w.end).toISOString(),
+  };
+}
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -171,6 +262,27 @@ module.exports = ({ strapi }) => ({
       startRow += batch.length;
     }
     return rows;
+  },
+
+  /** Hourly Search Analytics rows (last ~4 days) plus Google's metadata (firstIncompleteHour). */
+  async gscHourly(body, extraDimension) {
+    const { account, siteUrl } = this.getConfig();
+    const url = `https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`;
+    const today = new Date();
+    const data = await googlePost(
+      account,
+      url,
+      {
+        ...body,
+        startDate: isoDate(addDays(today, -4)),
+        endDate: isoDate(addDays(today, 1)),
+        dimensions: extraDimension ? ['hour', extraDimension] : ['hour'],
+        dataState: 'hourly_all',
+        rowLimit: 25000,
+      },
+      GSC_LABEL
+    );
+    return { rows: data.rows || [], metadata: data.metadata || {} };
   },
 
   /**
@@ -461,17 +573,239 @@ module.exports = ({ strapi }) => ({
   /** Small payload for the Home page widget (reuses the cached overview). */
   async getSummary({ days } = {}) {
     const overview = await this.getOverview({ days });
+    const { startDate, endDate } = overview.dateRange;
+    const errors = { ...overview.errors };
+
+    let topQueries = [];
+    if (overview.status.gsc && !errors.gsc) {
+      const { cacheMs } = this.getConfig();
+      topQueries = await cached(`topQueries:${startDate}:${endDate}`, cacheMs, async () => {
+        const rows = await this.gsc({ startDate, endDate, dimensions: ['query'] }, 5);
+        return rows.map((r) => ({
+          query: r.keys[0],
+          clicks: r.clicks || 0,
+          impressions: r.impressions || 0,
+          position: round(r.position),
+        }));
+      }).catch((err) => {
+        errors.queries = err.message;
+        return [];
+      });
+    }
+
     return {
       status: overview.status,
-      errors: overview.errors,
+      errors,
       dateRange: overview.dateRange,
       summary: overview.summary,
       topPages: overview.pages
         .filter((p) => p.clicks > 0 || p.impressions > 0)
-        .slice(0, 3)
-        .map(({ path, title, clicks, impressions }) => ({ path, title, clicks, impressions })),
+        .slice(0, 5)
+        .map(({ path, title, clicks, impressions, position }) => ({ path, title, clicks, impressions, position })),
+      topQueries,
       generatedAt: overview.generatedAt,
     };
+  },
+
+  /* ---------------------------------------------------------- GSC-style report */
+
+  /** Published Strapi entries by path, cached (used to label rows in the Pages tab). */
+  async entriesByPath() {
+    const { cacheMs } = this.getConfig();
+    return cached('entriesByPath', cacheMs, async () => {
+      const map = new Map();
+      for (const e of await this.loadEntries()) if (!map.has(e.path)) map.set(e.path, e);
+      return map;
+    });
+  },
+
+  /** Totals (current + previous period) and the daily trend, for the selected type and filters. */
+  async getReport({ days, type, filters, refresh } = {}) {
+    if (isHourly(days)) return this.getHourlyReport({ type, filters, refresh });
+    const numDays = clampDays(days);
+    if (refresh) this.clearCache();
+    const { cacheMs } = this.getConfig();
+    const status = this.status();
+    const q = parseReportQuery({ type, filters });
+    const endDate = await this.lastCompleteDate();
+    const range = dateRanges(numDays, endDate);
+    const base = { status, dateRange: range, searchType: q.searchType, filters: q.filters };
+    if (!status.gsc) return { ...base, errors: {}, summary: {}, trend: [], generatedAt: new Date().toISOString() };
+
+    const key = `report:${numDays}:${endDate}:${JSON.stringify(q.body)}`;
+    return cached(key, cacheMs, async () => {
+      const errors = {};
+      const current = { startDate: range.startDate, endDate: range.endDate };
+      const previous = { startDate: range.prevStartDate, endDate: range.prevEndDate };
+      let summary = {};
+      let trend = [];
+      try {
+        const [tot, prevTot, dates] = await Promise.all([
+          this.gsc({ ...q.body, ...current }, 1),
+          this.gsc({ ...q.body, ...previous }, 1),
+          this.gsc({ ...q.body, ...current, dimensions: ['date'] }, 1000),
+        ]);
+        const t = metricsOf(tot[0]);
+        const p = metricsOf(prevTot[0]);
+        summary = {
+          ...t,
+          clicksChange: pctChange(t.clicks, p.clicks),
+          impressionsChange: pctChange(t.impressions, p.impressions),
+          ctrChange: p.impressions > 0 ? round(t.ctr - p.ctr, 2) : null,
+          positionChange: t.position != null && p.position != null ? round(t.position - p.position) : null,
+        };
+        trend = dates.map((d) => ({ date: d.keys[0], ...metricsOf(d) })).sort((a, b) => a.date.localeCompare(b.date));
+      } catch (err) {
+        errors.gsc = err.message;
+      }
+      return { ...base, errors, summary, trend, generatedAt: new Date().toISOString() };
+    });
+  },
+
+  /** "24 hours": hourly trend, totals vs the 24 hours before, partial hours flagged. */
+  async getHourlyReport({ type, filters, refresh } = {}) {
+    if (refresh) this.clearCache();
+    const status = this.status();
+    const q = parseReportQuery({ type, filters });
+    const base = { status, searchType: q.searchType, filters: q.filters };
+    if (!status.gsc) {
+      return { ...base, dateRange: { days: 1, hourly: true }, errors: {}, summary: {}, trend: [], generatedAt: new Date().toISOString() };
+    }
+    const { cacheMs } = this.getConfig();
+    return cached(`hourly:${JSON.stringify(q.body)}`, Math.min(cacheMs, 15 * 60 * 1000), async () => {
+      try {
+        const { rows, metadata } = await this.gscHourly(q.body);
+        const w = hourWindow(rows, metadata);
+        const at = (r) => Date.parse(r.keys[0]);
+        const cur = rows.filter((r) => at(r) >= w.start && at(r) <= w.end);
+        const prev = rows.filter((r) => at(r) >= w.prevStart && at(r) < w.start);
+        const byHour = new Map(cur.map((r) => [at(r), r]));
+
+        const trend = [];
+        for (let t = w.start; t <= w.end; t += HOUR_MS) {
+          const r = byHour.get(t);
+          trend.push({ date: new Date(t).toISOString(), ...(r ? metricsOf(r) : aggregate([])), partial: w.incomplete != null && t >= w.incomplete });
+        }
+
+        const t = aggregate(cur);
+        const p = aggregate(prev);
+        const summary = {
+          ...t,
+          clicksChange: pctChange(t.clicks, p.clicks),
+          impressionsChange: pctChange(t.impressions, p.impressions),
+          ctrChange: p.impressions > 0 ? round(t.ctr - p.ctr, 2) : null,
+          positionChange: t.position != null && p.position != null ? round(t.position - p.position) : null,
+        };
+        return { ...base, dateRange: hourlyDateRange(w), errors: {}, summary, trend, generatedAt: new Date().toISOString() };
+      } catch (err) {
+        return { ...base, dateRange: { days: 1, hourly: true }, errors: { gsc: err.message }, summary: {}, trend: [], generatedAt: new Date().toISOString() };
+      }
+    });
+  },
+
+  /**
+   * Search types that actually have data in Search Console for this period
+   * (GSC has no "list types" call, so each type is asked for its totals).
+   */
+  async getSearchTypes({ days } = {}) {
+    const numDays = clampDays(days);
+    if (!this.status().gsc) return { types: [], errors: {} };
+    const { cacheMs } = this.getConfig();
+    const endDate = await this.lastCompleteDate();
+    const range = dateRanges(numDays, endDate);
+    return cached(`searchTypes:${numDays}:${endDate}`, cacheMs, async () => {
+      const results = await Promise.all(
+        SEARCH_TYPES.map((type) =>
+          this.gsc({ type, startDate: range.startDate, endDate: range.endDate }, 1)
+            .then((rows) => ({ type, ...metricsOf(rows[0]) }))
+            .catch(() => null)
+        )
+      );
+      return { types: results.filter((t) => t && t.impressions > 0), errors: {} };
+    });
+  },
+
+  /** One tab of the report: rows grouped by query, page, country, device, search appearance or date. */
+  async getReportTable({ days, type, filters, dimension } = {}) {
+    const dim = TABLE_DIMENSIONS.includes(dimension) ? dimension : 'query';
+    if (isHourly(days)) return this.getHourlyTable({ type, filters, dimension: dim });
+    const numDays = clampDays(days);
+    const { cacheMs } = this.getConfig();
+    const q = parseReportQuery({ type, filters });
+    const endDate = await this.lastCompleteDate();
+    const range = dateRanges(numDays, endDate);
+    if (!this.status().gsc) return { dimension: dim, rows: [], errors: {} };
+
+    const key = `table:${dim}:${numDays}:${endDate}:${JSON.stringify(q.body)}`;
+    return cached(key, cacheMs, async () => {
+      const errors = {};
+      let rows = [];
+      try {
+        const res = await this.gsc(
+          { ...q.body, startDate: range.startDate, endDate: range.endDate, dimensions: [dim] },
+          dim === 'query' || dim === 'page' ? 1000 : 500
+        );
+        rows = await this.decorateRows(
+          dim,
+          res.map((r) => ({ key: r.keys[0], ...metricsOf(r) }))
+        );
+      } catch (err) {
+        errors.gsc = err.message;
+      }
+      return { dimension: dim, rows, errors };
+    });
+  },
+
+  /** Table for the "24 hours" range: hourly rows grouped by the tab's dimension, summed over the window. */
+  async getHourlyTable({ type, filters, dimension: dim }) {
+    if (!this.status().gsc) return { dimension: dim, rows: [], errors: {} };
+    const q = parseReportQuery({ type, filters });
+    const { cacheMs } = this.getConfig();
+    return cached(`hourlyTable:${dim}:${JSON.stringify(q.body)}`, Math.min(cacheMs, 15 * 60 * 1000), async () => {
+      const errors = {};
+      let rows = [];
+      try {
+        // Days are derived from the hour keys (GSC's own Pacific-time dates).
+        const { rows: raw, metadata } = await this.gscHourly(q.body, dim === 'date' ? undefined : dim);
+        const w = hourWindow(raw, metadata);
+        const groups = new Map();
+        for (const r of raw) {
+          const t = Date.parse(r.keys[0]);
+          if (t < w.start || t > w.end) continue;
+          const key = dim === 'date' ? r.keys[0].slice(0, 10) : r.keys[1];
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(r);
+        }
+        rows = [...groups.entries()].map(([key, list]) => ({ key, ...aggregate(list) }));
+        rows.sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions);
+        rows = await this.decorateRows(dim, rows);
+      } catch (err) {
+        errors.gsc = err.message;
+      }
+      return { dimension: dim, rows, errors };
+    });
+  },
+
+  /** Sorts the Days tab and labels Pages-tab rows with their Strapi entry. */
+  async decorateRows(dim, input) {
+    let rows = input;
+    if (dim === 'date') rows = [...rows].sort((a, b) => b.key.localeCompare(a.key));
+    if (dim === 'page') {
+      const entries = await this.entriesByPath().catch(() => new Map());
+      rows = rows.map((r) => {
+        const path = normalizePath(r.key);
+        const e = entries.get(path);
+        return {
+          ...r,
+          path,
+          title: e?.title || titleFromPath(path),
+          contentTypeLabel: e?.contentTypeLabel || 'Not in Strapi',
+          inStrapi: Boolean(e),
+          editPath: e?.editPath || null,
+        };
+      });
+    }
+    return rows;
   },
 
   /* ---------------------------------------------------------- one page */

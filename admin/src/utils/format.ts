@@ -12,6 +12,10 @@ export interface Status {
 
 export interface DateRange {
   days: number;
+  /** "24 hours" range: hourly data between startHour and endHour (ISO timestamps). */
+  hourly?: boolean;
+  startHour?: string;
+  endHour?: string;
   startDate: string;
   endDate: string;
   prevStartDate: string;
@@ -35,6 +39,8 @@ export interface TrendPoint {
   impressions?: number;
   ctr?: number;
   position?: number | null;
+  /** Hourly data that Google is still updating (drawn dotted). */
+  partial?: boolean;
 }
 
 export interface PageRow {
@@ -59,6 +65,7 @@ export interface Errors {
   gsc?: string;
   strapi?: string;
   inspection?: string;
+  queries?: string;
 }
 
 export interface Overview {

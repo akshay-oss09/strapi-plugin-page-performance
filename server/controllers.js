@@ -20,6 +20,23 @@ module.exports = {
       ctx.body = { data: await service(strapi).getSummary({ days: ctx.query.days }) };
     },
 
+    /** GET /page-performance/report?days=28&type=web&filters=[{dimension,operator,expression}]&refresh=true */
+    async report(ctx) {
+      const { days, type, filters, refresh } = ctx.query;
+      ctx.body = { data: await service(strapi).getReport({ days, type, filters, refresh: refresh === 'true' }) };
+    },
+
+    /** GET /page-performance/report/search-types?days=28 — search types that have data in GSC. */
+    async searchTypes(ctx) {
+      ctx.body = { data: await service(strapi).getSearchTypes({ days: ctx.query.days }) };
+    },
+
+    /** GET /page-performance/report/table?dimension=query|page|country|device|searchAppearance|date&days=&type=&filters= */
+    async reportTable(ctx) {
+      const { days, type, filters, dimension } = ctx.query;
+      ctx.body = { data: await service(strapi).getReportTable({ days, type, filters, dimension }) };
+    },
+
     /** GET /page-performance/page?path=/blog/x&url=https://...&days=28 — one page in detail. */
     async page(ctx) {
       const { path, url, days } = ctx.query;
