@@ -18,6 +18,21 @@ interface TrendChartProps {
 }
 
 const PAD = { top: 16, right: 16, bottom: 28, left: 16 };
+// Room for a value axis: its labels at the side and the metric name above them.
+const AXIS_WIDTH = 44;
+const AXIS_TITLE_HEIGHT = 34;
+
+// The value axis is split into three equal steps, as in Search Console (0, 40, 80, 120).
+const STEPS = 3;
+
+/** Smallest round step so that STEPS of them cover `max`. Counts only get whole-number steps. */
+const niceStep = (max: number, whole: boolean) => {
+  if (max <= 0) return 1;
+  const raw = max / STEPS;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((n) => n * power).find((n) => n >= raw * 0.999999 && (!whole || Number.isInteger(n)));
+  return step ?? Math.ceil(raw);
+};
 
 /**
  * Multi-series line chart. Every series gets its own vertical scale (like
@@ -26,7 +41,9 @@ const PAD = { top: 16, right: 16, bottom: 28, left: 16 };
 export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
-  const [hover, setHover] = useState<number | null>(null);
+  const [hoverIndex, setHover] = useState<number | null>(null);
+  // The data can shrink under a still pointer (new date range), leaving the index past the end.
+  const hover = hoverIndex != null && hoverIndex < data.length ? hoverIndex : null;
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -42,7 +59,7 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
   // The wrapper (with the size observer) is always rendered, so the chart keeps the full
   // width even when it first mounted empty (no data yet / no metric selected).
   const message = !data.length
-    ? 'No data for this period yet.'
+    ? 'No data'
     : !series.length
       ? 'Select a metric above to show it on the chart.'
       : null;
@@ -67,23 +84,24 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
       p.partial ? ' (partial)' : ''
     }`;
 
-  const chartW = width - PAD.left - PAD.right;
-  const chartH = height - PAD.top - padBottom;
-  const x = (i: number) => PAD.left + (data.length === 1 ? chartW / 2 : (i / (data.length - 1)) * chartW);
+  // Like Search Console: one metric has a left axis, two have left and right, three or more have none.
+  const showAxes = series.length <= 2;
+  const padTop = showAxes ? AXIS_TITLE_HEIGHT : PAD.top;
+  const padLeft = showAxes ? AXIS_WIDTH : PAD.left;
+  const padRight = series.length === 2 ? AXIS_WIDTH : PAD.right;
+
+  const chartW = width - padLeft - padRight;
+  const chartH = height - padTop - padBottom;
+  const x = (i: number) => padLeft + (data.length === 1 ? chartW / 2 : (i / (data.length - 1)) * chartW);
 
   const lines = series.map((s) => {
     const values = data.map((d) => (d[s.key] as number | null | undefined) ?? null);
     const nums = values.filter((v): v is number => v != null);
     const max = nums.length ? Math.max(...nums) : 0;
-    const min = s.invert && nums.length ? Math.min(...nums) : 0;
-    const span = max - min || 1;
-    const y = (v: number) => {
-      const ratio = (v - min) / span;
-      // Inverted series (average position) use the top 80% of the chart, so its worst value
-      // never lands on the bottom edge where the 0-lines of clicks/impressions/CTR run.
-      if (s.invert) return PAD.top + chartH * 0.06 + ratio * chartH * 0.74;
-      return PAD.top + (1 - ratio) * chartH * 0.92 + chartH * 0.04;
-    };
+    const step = niceStep(max, s.key === 'clicks' || s.key === 'impressions');
+    const top = step * STEPS;
+    // Inverted series (average position) count downwards: 0 sits at the top of the chart.
+    const y = (v: number) => padTop + (s.invert ? v / top : 1 - v / top) * chartH;
     // Solid line for complete data; segments ending in a partial (still-updating) point are dotted, like GSC.
     // Points with no value (e.g. position in an hour without impressions) are skipped and the
     // line joins the neighbouring points across the gap, like Search Console.
@@ -104,7 +122,7 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
     });
     // Mark the real data points when the series has gaps, so single points stay visible.
     const sparse = nums.length < values.length;
-    return { s, values, y, d, dashed, sparse };
+    return { s, values, y, d, dashed, sparse, step };
   });
 
   // Evenly spaced axis labels: as many as fit (about one per 80px), up to 12
@@ -113,7 +131,7 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
 
   const onMove = (e: MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const px = e.clientX - rect.left - PAD.left;
+    const px = e.clientX - rect.left - padLeft;
     const i = Math.round((px / chartW) * (data.length - 1));
     setHover(Math.min(Math.max(i, 0), data.length - 1));
   };
@@ -132,17 +150,39 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
         onMouseLeave={() => setHover(null)}
         style={{ display: 'block' }}
       >
-        {[0, 0.25, 0.5, 0.75, 1].map((r) => (
+        {Array.from({ length: STEPS + 1 }, (_, i) => (
           <line
-            key={r}
-            x1={PAD.left}
-            x2={width - PAD.right}
-            y1={PAD.top + r * chartH}
-            y2={PAD.top + r * chartH}
+            key={i}
+            x1={padLeft}
+            x2={width - padRight}
+            y1={padTop + (i / STEPS) * chartH}
+            y2={padTop + (i / STEPS) * chartH}
             stroke="currentColor"
             strokeOpacity={0.1}
           />
         ))}
+
+        {showAxes &&
+          lines.map(({ s, step, y }, side) => {
+            const axisX = side === 0 ? 0 : width;
+            const anchor = side === 0 ? 'start' : 'end';
+            return (
+              <g key={`axis-${s.key}`} fill="currentColor" opacity={0.7} fontSize={12} textAnchor={anchor}>
+                <text x={axisX} y={12}>
+                  {s.label}
+                </text>
+                {Array.from({ length: STEPS + 1 }, (_, i) => {
+                  const value = Number((step * i).toFixed(2));
+                  return (
+                    <text key={i} x={side === 0 ? padLeft - 8 : width - padRight + 8} y={y(value) + 4} textAnchor={side === 0 ? 'end' : 'start'}>
+                      {value.toLocaleString('en-US')}
+                      {s.key === 'ctr' ? '%' : ''}
+                    </text>
+                  );
+                })}
+              </g>
+            );
+          })}
 
         {data.map((d, i) =>
           // skip a label that would collide with the always-shown last one
@@ -181,7 +221,7 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
 
         {hover != null && (
           <g>
-            <line x1={hoverX} x2={hoverX} y1={PAD.top} y2={PAD.top + chartH} stroke="currentColor" strokeDasharray="2 2" strokeOpacity={0.4} />
+            <line x1={hoverX} x2={hoverX} y1={padTop} y2={padTop + chartH} stroke="currentColor" strokeDasharray="2 2" strokeOpacity={0.4} />
             {lines.map(({ s, values, y }) =>
               values[hover] != null ? (
                 <circle key={s.key} cx={hoverX} cy={y(values[hover] as number)} r={4} fill={s.color} />

@@ -26,11 +26,6 @@ module.exports = {
       ctx.body = { data: await service(strapi).getReport({ days, type, filters, refresh: refresh === 'true' }) };
     },
 
-    /** GET /page-performance/report/search-types?days=28 — search types that have data in GSC. */
-    async searchTypes(ctx) {
-      ctx.body = { data: await service(strapi).getSearchTypes({ days: ctx.query.days }) };
-    },
-
     /** GET /page-performance/report/table?dimension=query|page|country|device|searchAppearance|date&days=&type=&filters= */
     async reportTable(ctx) {
       const { days, type, filters, dimension } = ctx.query;

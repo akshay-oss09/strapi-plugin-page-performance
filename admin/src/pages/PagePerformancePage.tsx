@@ -7,6 +7,7 @@ import {
   forwardRef,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ButtonHTMLAttributes,
   type ChangeEvent,
@@ -14,12 +15,10 @@ import {
 } from 'react';
 import {
   Alert,
-  Badge,
   Box,
   Button,
   Flex,
   IconButton,
-  Loader,
   Popover,
   SingleSelect,
   SingleSelectOption,
@@ -35,17 +34,17 @@ import {
   ChevronRight,
   Cross,
   Download,
-  Eye,
   Plus,
   Search,
 } from '@strapi/icons';
 import { Layouts, Page, useFetchClient } from '@strapi/admin/strapi-admin';
 import { Change } from '../components/Change';
+import { GscLoader } from '../components/GscLoader';
 import { MetricCard } from '../components/MetricCard';
 import { AddFilterModal } from '../components/AddFilterModal';
-import { PageDetailModal } from '../components/PageDetailModal';
+import { DateRangeModal } from '../components/DateRangeModal';
 import { TrendChart, type Series } from '../components/TrendChart';
-import { PLUGIN_ID, formatDay, formatNumber, formatPercent, formatPosition, type PageRow } from '../utils/format';
+import { PLUGIN_ID, formatDay, formatNumber, formatPercent, formatPosition } from '../utils/format';
 import {
   FILTER_DIMENSIONS,
   METRIC_COLORS,
@@ -56,7 +55,7 @@ import {
   groupTrend,
   rowLabel,
   timeAgo,
-  titleCase,
+  parseCustomRange,
   type Dimension,
   type FilterDimension,
   type Granularity,
@@ -64,9 +63,10 @@ import {
   type Report,
   type ReportFilter,
   type ReportTable,
-  type SearchTypeOption,
   type TableRow,
 } from '../utils/report';
+import { EXPORT_DIMENSIONS, buildSheets } from '../utils/exportReport';
+import { downloadWorkbook } from '../utils/xlsx';
 
 const SERIES: (Series & { key: MetricKey })[] = [
   {
@@ -110,6 +110,14 @@ const fmtHour = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 const ROWS_PER_PAGE = [10, 25, 50, 100];
+
+// Number colours of the metric columns, as in Search Console.
+const CELL_COLORS: Partial<Record<MetricKey, string>> = {
+  clicks: '#1a73e8',
+  impressions: '#7b1fa2',
+  ctr: METRIC_COLORS.ctr,
+  position: METRIC_COLORS.position,
+};
 
 /* ------------------------------------------------------------------ small pieces */
 
@@ -176,33 +184,22 @@ const Segment = forwardRef<HTMLButtonElement, SegmentProps>(
 );
 Segment.displayName = 'Segment';
 
-/** Segment button that opens a small option list (date "More", search type). */
+/** Button that opens a small action list ("+ Add filter"). */
 const MenuSegment = ({
   label,
-  plain = false,
-  selected,
-  first,
-  last,
   options,
-  value,
   onSelect,
 }: {
   label: ReactNode;
-  /** Hide the ▾ caret and the check column (plain action menu, like "+ Add filter"). */
-  plain?: boolean;
-  selected: boolean;
-  first?: boolean;
-  last?: boolean;
   options: { value: string; label: string }[];
-  value: string;
   onSelect: (value: string) => void;
 }) => {
   const [open, setOpen] = useState(false);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger>
-        <Segment selected={selected} first={first} last={last}>
-          {label} {!plain && <CaretDown width="10px" height="10px" />}
+        <Segment selected={false} first last>
+          {label}
         </Segment>
       </Popover.Trigger>
       <Popover.Content>
@@ -216,11 +213,8 @@ const MenuSegment = ({
                 setOpen(false);
               }}
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
                 padding: '8px 12px',
-                background: o.value === value ? 'rgba(11,87,208,0.08)' : 'none',
+                background: 'none',
                 border: 0,
                 borderRadius: 4,
                 cursor: 'pointer',
@@ -229,11 +223,6 @@ const MenuSegment = ({
                 color: 'inherit',
               }}
             >
-              {!plain && (
-                <span style={{ width: 12, display: 'inline-flex' }}>
-                  {o.value === value && <Check width="12px" height="12px" />}
-                </span>
-              )}
               {o.label}
             </button>
           ))}
@@ -285,7 +274,7 @@ const PagePerformancePage = () => {
 
   // Report state
   const [days, setDays] = useState('28');
-  const [searchType, setSearchType] = useState('web');
+  const [rangeOpen, setRangeOpen] = useState(false);
   const [filters, setFilters] = useState<ReportFilter[]>([]);
   const [granularity, setGranularity] = useState<Granularity>('daily');
   const [active, setActive] = useState<Record<MetricKey, boolean>>({
@@ -298,6 +287,7 @@ const PagePerformancePage = () => {
   const [report, setReport] = useState<Report | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Table state
@@ -312,15 +302,11 @@ const PagePerformancePage = () => {
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState(10);
 
-  // Search types that have data, as reported by Search Console for the period.
-  const [searchTypes, setSearchTypes] = useState<SearchTypeOption[]>([]);
-
   // Dimension picked from the "+ Add filter" menu; the value dialog is open while it is set.
   const [filterDimension, setFilterDimension] = useState<FilterDimension | null>(null);
-  const [selectedPage, setSelectedPage] = useState<PageRow | null>(null);
 
   const filtersParam = encodeURIComponent(JSON.stringify(filters));
-  const query = `days=${days}&type=${searchType}&filters=${filtersParam}`;
+  const query = `days=${days}&filters=${filtersParam}`;
 
   const loadReport = async (refresh = false) => {
     try {
@@ -338,19 +324,24 @@ const PagePerformancePage = () => {
     }
   };
 
+  // Only the latest table request may update the table (tabs can be switched mid-request).
+  const tableRequest = useRef(0);
+
   const loadTable = async () => {
+    const request = ++tableRequest.current;
     try {
       setTableLoading(true);
       const res = await get(`/${PLUGIN_ID}/report/table?${query}&dimension=${tab}`);
-      setTable(res.data.data);
+      if (request === tableRequest.current) setTable(res.data.data);
     } catch (err: any) {
+      if (request !== tableRequest.current) return;
       setTable({
         dimension: tab,
         rows: [],
         errors: { gsc: err?.message || 'Failed to load table' },
       });
     } finally {
-      setTableLoading(false);
+      if (request === tableRequest.current) setTableLoading(false);
     }
   };
 
@@ -361,12 +352,6 @@ const PagePerformancePage = () => {
   useEffect(() => {
     loadTable();
   }, [query, tab]);
-
-  useEffect(() => {
-    get(`/${PLUGIN_ID}/report/search-types?days=${days}`)
-      .then((res: any) => setSearchTypes(res.data.data.types || []))
-      .catch(() => setSearchTypes([]));
-  }, [days]);
 
   useEffect(() => setPageIndex(0), [query, tab, tableSearch, sort, pageSize]);
   useEffect(() => {
@@ -398,7 +383,7 @@ const PagePerformancePage = () => {
   const rows = useMemo(() => {
     let list = table?.rows || [];
     const q = tableSearch.trim().toLowerCase();
-    if (q) list = list.filter((r) => `${r.key} ${rowLabel(tab, r.key)} ${r.title ?? ''}`.toLowerCase().includes(q));
+    if (q) list = list.filter((r) => `${r.key} ${rowLabel(tab, r.key)}`.toLowerCase().includes(q));
     const dir = sort.desc ? -1 : 1;
     return [...list].sort((a, b) => {
       if (sort.key === 'key') return a.key.localeCompare(b.key) * dir;
@@ -419,54 +404,30 @@ const PagePerformancePage = () => {
     addFilter({ dimension: tab, operator: 'equals', expression: r.key });
   };
 
-  const openPage = (r: TableRow) =>
-    setSelectedPage({
-      path: r.path || r.key,
-      url: r.key.split(/[?#]/)[0],
-      title: r.title || r.key,
-      contentType: null,
-      contentTypeLabel: r.contentTypeLabel || 'Not in Strapi',
-      documentId: null,
-      editPath: r.editPath ?? null,
-      inStrapi: Boolean(r.inStrapi),
-      clicks: r.clicks,
-      impressions: r.impressions,
-      ctr: r.ctr,
-      position: r.position,
-      clicksChange: null,
-      impressionsChange: null,
-      positionChange: null,
-    });
-
-  const exportCsv = () => {
-    const header = [
-      tabInfo.column,
-      ...(tab === 'page' ? ['Title', 'Type'] : []),
-      'Clicks',
-      'Impressions',
-      'CTR',
-      'Position',
-    ];
-    const lines = rows.map((r) =>
-      [
-        tab === 'date' ? r.key : rowLabel(tab, r.key),
-        ...(tab === 'page' ? [r.title ?? '', r.contentTypeLabel ?? ''] : []),
-        r.clicks,
-        r.impressions,
-        r.ctr,
-        r.position ?? '',
-      ]
-        .map((v) => `"${String(v).replace(/"/g, '""')}"`)
-        .join(','),
-    );
-    const blob = new Blob([[header.join(','), ...lines].join('\n')], {
-      type: 'text/csv;charset=utf-8',
-    });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `performance-${tab}-${report?.dateRange.startDate}-to-${report?.dateRange.endDate}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+  // Every tab is fetched, so the file is complete whichever tab is open.
+  const exportExcel = async () => {
+    if (!report) return;
+    try {
+      setExporting(true);
+      setLoadError(null);
+      const tables = await Promise.all(
+        EXPORT_DIMENSIONS.map(async (dimension) => {
+          const res = await get(`/${PLUGIN_ID}/report/table?${query}&dimension=${dimension}`);
+          const data: ReportTable = res.data.data;
+          if (data.errors?.gsc) throw new Error(data.errors.gsc);
+          return [dimension, data.rows] as const;
+        }),
+      );
+      const site = (report.status.siteUrl || 'site').replace(/^(sc-domain:|https?:\/\/)/, '').replace(/\/+$/, '').replace(/\//g, '-');
+      await downloadWorkbook(
+        buildSheets(report, Object.fromEntries(tables), filters, days),
+        `${site}-Performance-${report.dateRange.startDate}-to-${report.dateRange.endDate}.xlsx`,
+      );
+    } catch (err: any) {
+      setLoadError(err?.message || 'Could not export the report');
+    } finally {
+      setExporting(false);
+    }
   };
 
   const sortBy = (key: MetricKey | 'key') =>
@@ -503,7 +464,7 @@ const PagePerformancePage = () => {
           flexDirection: align === 'right' ? 'row-reverse' : 'row',
         }}
       >
-        <Typography variant="sigma" textColor={sort.key === k ? 'neutral800' : 'neutral600'}>
+        <Typography variant="sigma" textColor={sort.key === k ? 'neutral800' : 'neutral600'} style={{ fontSize: 13 }}>
           {label}
         </Typography>
         {sort.key === k && (sort.desc ? <CaretDown width="10px" /> : <CaretUp width="10px" />)}
@@ -511,18 +472,17 @@ const PagePerformancePage = () => {
     </th>
   );
 
-  if (loading && !report) return <Page.Loading />;
+  if (loading && !report)
+    return (
+      <Flex justifyContent="center" alignItems="center" height="60vh">
+        <GscLoader />
+      </Flex>
+    );
 
-  const moreLabel = RANGE_MORE.find((r) => r.value === days)?.label;
-  const typeLabel = titleCase(searchType);
-  const searchTypeOptions = [
-    ...searchTypes.map((t) => ({
-      value: t.type,
-      label: `${titleCase(t.type)} · ${formatNumber(t.impressions)} impr.`,
-    })),
-    // keep the selected type listed even if GSC reports no data for it in this period
-    ...(searchTypes.some((t) => t.type === searchType) ? [] : [{ value: searchType, label: titleCase(searchType) }]),
-  ];
+  const custom = parseCustomRange(days);
+  const moreLabel = custom
+    ? `${formatDay(custom.start)} – ${formatDay(custom.end, true)}`
+    : RANGE_MORE.find((r) => r.value === days)?.label;
 
   return (
     <Page.Main>
@@ -538,7 +498,7 @@ const PagePerformancePage = () => {
         }
         primaryAction={
           <Flex gap={2}>
-            <Button variant="tertiary" startIcon={<Download />} onClick={exportCsv} disabled={!rows.length}>
+            <Button variant="tertiary" startIcon={<Download />} onClick={exportExcel} loading={exporting} disabled={!report || loading || Boolean(notConfigured)}>
               Export
             </Button>
             <Button variant="secondary" startIcon={<ArrowClockwise />} onClick={refresh} loading={refreshing}>
@@ -552,7 +512,7 @@ const PagePerformancePage = () => {
             area; otherwise they extend the page and leave an empty band below the table. */}
         <Flex direction="column" alignItems="stretch" gap={5} position="relative">
           {loadError && (
-            <Alert variant="danger" title="Could not load data" closeLabel="Close">
+            <Alert variant="danger" title="Something went wrong" closeLabel="Close">
               {loadError}
             </Alert>
           )}
@@ -581,27 +541,10 @@ const PagePerformancePage = () => {
                           {r.label}
                         </Segment>
                       ))}
-                      <MenuSegment
-                        last
-                        label={moreLabel ?? 'More'}
-                        selected={Boolean(moreLabel)}
-                        options={RANGE_MORE}
-                        value={days}
-                        onSelect={setDays}
-                      />
+                      <Segment last selected={Boolean(moreLabel)} onClick={() => setRangeOpen(true)}>
+                        {moreLabel ?? 'More'} <CaretDown width="10px" height="10px" />
+                      </Segment>
                     </Flex>
-
-                    <span style={{ width: 1, height: 28, background: '#dcdce4' }} />
-
-                    <MenuSegment
-                      first
-                      last
-                      label={`Search type: ${typeLabel}`}
-                      selected={false}
-                      options={searchTypeOptions}
-                      value={searchType}
-                      onSelect={setSearchType}
-                    />
 
                     {filters.map((f, i) => (
                       <FilterChip
@@ -612,26 +555,20 @@ const PagePerformancePage = () => {
                     ))}
 
                     <MenuSegment
-                      first
-                      last
-                      plain
-                      selected={false}
                       label={
                         <>
                           <Plus width="12px" height="12px" /> Add filter
                         </>
                       }
                       options={FILTER_MENU}
-                      value=""
                       onSelect={(d) => setFilterDimension(d as FilterDimension)}
                     />
 
-                    {(filters.length > 0 || searchType !== 'web' || days !== '28') && (
+                    {(filters.length > 0 || days !== '28') && (
                       <button
                         type="button"
                         onClick={() => {
                           setFilters([]);
-                          setSearchType('web');
                           setDays('28');
                         }}
                         style={{
@@ -646,10 +583,10 @@ const PagePerformancePage = () => {
                         Reset filters
                       </button>
                     )}
-                    {(loading || refreshing) && <Loader small>Loading…</Loader>}
+                    {(loading || refreshing) && <GscLoader size={20} />}
                   </Flex>
                   <Typography variant="omega" textColor="neutral600">
-                    Last update: {timeAgo(report.generatedAt)}
+                    {report.dataUpdatedAt && `Last update: ${timeAgo(report.dataUpdatedAt)}`}
                   </Typography>
                 </Flex>
 
@@ -747,7 +684,13 @@ const PagePerformancePage = () => {
                           role="tab"
                           type="button"
                           aria-selected={on}
-                          onClick={() => setTab(t.value)}
+                          onClick={() => {
+                            if (on) return;
+                            // drop the old tab's rows right away so the loader shows instead of them
+                            setTable(null);
+                            setTableLoading(true);
+                            setTab(t.value);
+                          }}
                           style={{
                             flex: '1 0 auto',
                             padding: '16px 20px',
@@ -755,7 +698,7 @@ const PagePerformancePage = () => {
                             border: 0,
                             borderBottom: `3px solid ${on ? '#0b57d0' : 'transparent'}`,
                             cursor: 'pointer',
-                            fontSize: 13,
+                            fontSize: 15,
                             letterSpacing: '0.04em',
                             textTransform: 'uppercase',
                             fontWeight: on ? 700 : 500,
@@ -779,7 +722,6 @@ const PagePerformancePage = () => {
                         size="S"
                       />
                     </Box>
-                    {tableLoading && <Loader small>Loading…</Loader>}
                     {tab !== 'date' && (
                       <Typography variant="pi" textColor="neutral500">
                         Click a row to filter the whole report by it.
@@ -800,11 +742,10 @@ const PagePerformancePage = () => {
                             {metricColumns.map((c) => (
                               <HeaderCell key={c.key} k={c.key} label={c.label} />
                             ))}
-                            {tab === 'page' && <th style={{ width: 48 }} />}
                           </tr>
                         </thead>
                         <tbody>
-                          {visible.map((r) => (
+                          {!tableLoading && visible.map((r) => (
                             <tr
                               key={r.key}
                               onClick={() => onRowClick(r)}
@@ -816,34 +757,14 @@ const PagePerformancePage = () => {
                               onMouseLeave={(e) => (e.currentTarget.style.background = '')}
                             >
                               <td style={{ padding: '12px 16px', maxWidth: 520 }}>
-                                {tab === 'page' ? (
-                                  <Flex direction="column" alignItems="flex-start" gap={1}>
-                                    <Flex gap={2} alignItems="center" style={{ maxWidth: 500 }}>
-                                      <Typography fontWeight="semiBold" textColor="neutral800" ellipsis title={r.title}>
-                                        {r.title}
-                                      </Typography>
-                                      <Badge variant={r.inStrapi ? 'primary' : 'secondary'}>{r.contentTypeLabel}</Badge>
-                                    </Flex>
-                                    <Typography
-                                      variant="pi"
-                                      textColor="neutral600"
-                                      ellipsis
-                                      style={{ maxWidth: 500 }}
-                                      title={r.key}
-                                    >
-                                      {r.key}
-                                    </Typography>
-                                  </Flex>
-                                ) : (
-                                  <Typography
-                                    textColor="neutral800"
-                                    ellipsis
-                                    style={{ maxWidth: 500, display: 'block' }}
-                                    title={r.key}
-                                  >
-                                    {rowLabel(tab, r.key)}
-                                  </Typography>
-                                )}
+                                <Typography
+                                  textColor="neutral800"
+                                  ellipsis
+                                  style={{ maxWidth: 500, display: 'block', fontSize: 15 }}
+                                  title={r.key}
+                                >
+                                  {tab === 'page' ? r.key : rowLabel(tab, r.key)}
+                                </Typography>
                               </td>
                               {metricColumns.map((c) => (
                                 <td
@@ -853,20 +774,20 @@ const PagePerformancePage = () => {
                                     textAlign: 'right',
                                   }}
                                 >
-                                  <Typography textColor="neutral800">{METRIC_FORMAT[c.key](r[c.key])}</Typography>
+                                  <Typography textColor="neutral800" style={{ color: CELL_COLORS[c.key], fontSize: 15, fontWeight: 600 }}>
+                                    {METRIC_FORMAT[c.key](r[c.key])}
+                                  </Typography>
                                 </td>
                               ))}
-                              {tab === 'page' && (
-                                <td style={{ padding: '4px 8px' }} onClick={(e) => e.stopPropagation()}>
-                                  <IconButton label="Page details" variant="ghost" onClick={() => openPage(r)}>
-                                    <Eye />
-                                  </IconButton>
-                                </td>
-                              )}
                             </tr>
                           ))}
                         </tbody>
                       </table>
+                      {tableLoading && (
+                        <Flex justifyContent="center" padding={8}>
+                          <GscLoader />
+                        </Flex>
+                      )}
                       {!metricColumns.length && (
                         <Box padding={4}>
                           <Typography variant="pi" textColor="neutral500">
@@ -876,7 +797,7 @@ const PagePerformancePage = () => {
                       )}
                       {!visible.length && !tableLoading && (
                         <Box padding={6}>
-                          <Typography textColor="neutral600">No data for this period and these filters.</Typography>
+                          <Typography textColor="neutral600">No data</Typography>
                         </Box>
                       )}
                     </Box>
@@ -934,9 +855,15 @@ const PagePerformancePage = () => {
         onClose={() => setFilterDimension(null)}
         onAdd={addFilter}
         days={days}
-        searchType={searchType}
       />
-      <PageDetailModal page={selectedPage} days={days} onClose={() => setSelectedPage(null)} />
+      <DateRangeModal
+        open={rangeOpen}
+        value={days}
+        startDate={report?.dateRange.startDate ?? ''}
+        endDate={report?.dateRange.endDate ?? ''}
+        onClose={() => setRangeOpen(false)}
+        onApply={setDays}
+      />
     </Page.Main>
   );
 };

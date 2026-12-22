@@ -16,7 +16,6 @@ module.exports = {
       { method: 'GET', path: '/summary', handler: 'performance.summary', config: adminOnly },
       { method: 'GET', path: '/page', handler: 'performance.page', config: adminOnly },
       { method: 'GET', path: '/report', handler: 'performance.report', config: adminOnly },
-      { method: 'GET', path: '/report/search-types', handler: 'performance.searchTypes', config: adminOnly },
       { method: 'GET', path: '/report/table', handler: 'performance.reportTable', config: adminOnly },
     ],
   },

@@ -11,26 +11,12 @@ interface MetricCardProps {
   onToggle?: () => void;
 }
 
+/** Outlined box with a tick: white on a selected (filled) tile, empty in the metric colour otherwise. */
 const Checkbox = ({ checked, color }: { checked: boolean; color: string }) => (
-  <span
-    aria-hidden
-    style={{
-      width: 14,
-      height: 14,
-      flexShrink: 0,
-      borderRadius: 2,
-      border: `2px solid ${checked ? '#fff' : color}`,
-      display: 'inline-flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: 10,
-      lineHeight: 1,
-      color,
-      background: checked ? '#fff' : 'transparent',
-    }}
-  >
-    {checked ? '✓' : ''}
-  </span>
+  <svg aria-hidden width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+    <rect x="1" y="1" width="14" height="14" rx="2" stroke={checked ? '#fff' : color} strokeWidth="2" />
+    {checked && <path d="M4 8.2 6.8 11 12 5.4" stroke="#fff" strokeWidth="2" />}
+  </svg>
 );
 
 /** Search Console–style KPI tile: solid colour while its line is shown on the chart. */

@@ -1,6 +1,7 @@
 /**
  * Types and helpers for the Search Console–style Performance report.
  */
+import { countryName } from './countries';
 import type { DateRange, Status, Summary, TrendPoint } from './format';
 
 export type Dimension = 'query' | 'page' | 'country' | 'device' | 'searchAppearance' | 'date';
@@ -24,6 +25,8 @@ export interface Report {
   summary: Summary;
   trend: TrendPoint[];
   generatedAt: string;
+  /** End of the newest hour Search Console has data for. */
+  dataUpdatedAt: string | null;
 }
 
 export interface TableRow {
@@ -38,12 +41,6 @@ export interface TableRow {
   contentTypeLabel?: string;
   inStrapi?: boolean;
   editPath?: string | null;
-}
-
-export interface SearchTypeOption {
-  type: string;
-  clicks: number;
-  impressions: number;
 }
 
 export interface ReportTable {
@@ -73,6 +70,14 @@ export const RANGE_MORE = [
   { value: '365', label: 'Last 12 months' },
   { value: '480', label: 'Last 16 months' },
 ];
+
+/** A custom period is sent as the `days` parameter in the form "YYYY-MM-DD..YYYY-MM-DD". */
+export const customRange = (start: string, end: string) => `${start}..${end}`;
+
+export const parseCustomRange = (value: string) => {
+  const [start, end] = value.split('..');
+  return end ? { start, end } : null;
+};
 
 export const TABS: { value: Dimension; label: string; column: string }[] = [
   { value: 'query', label: 'Queries', column: 'Top queries' },
@@ -116,7 +121,7 @@ export const titleCase = (s: string) =>
 
 /** How a row's key is shown in each tab. */
 export const rowLabel = (dimension: Dimension, key: string): string => {
-  if (dimension === 'country') return key.toUpperCase(); // GSC gives ISO 3166-1 alpha-3 codes
+  if (dimension === 'country') return countryName(key);
   if (dimension === 'device' || dimension === 'searchAppearance') return titleCase(key);
   if (dimension === 'date')
     return new Date(`${key}T00:00:00`).toLocaleDateString('en-US', {
@@ -130,7 +135,12 @@ export const rowLabel = (dimension: Dimension, key: string): string => {
 export const filterLabel = (f: ReportFilter): string => {
   const dim = FILTER_DIMENSIONS.find((d) => d.value === f.dimension)?.label ?? f.dimension;
   const op = OPERATORS.find((o) => o.value === f.operator)?.label.toLowerCase() ?? f.operator;
-  const value = f.dimension === 'country' || f.dimension === 'device' ? f.expression.toUpperCase() : f.expression;
+  const value =
+    f.dimension === 'country'
+      ? countryName(f.expression)
+      : f.dimension === 'device'
+        ? f.expression.toUpperCase()
+        : f.expression;
   return `${dim} ${op}: ${value}`;
 };
 
@@ -138,7 +148,7 @@ export const timeAgo = (iso: string): string => {
   const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins} minute${mins === 1 ? '' : 's'} ago`;
-  const hours = Math.round(mins / 60);
+  const hours = Math.round(mins / 30) / 2; // to the half hour, like Search Console
   return `${hours} hour${hours === 1 ? '' : 's'} ago`;
 };
 

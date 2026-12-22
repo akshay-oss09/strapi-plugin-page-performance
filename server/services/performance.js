@@ -145,6 +145,14 @@ function clampDays(value) {
   return Math.min(Math.max(n, 1), MAX_DAYS);
 }
 
+/** "YYYY-MM-DD..YYYY-MM-DD" (the date range dialog's custom period) → length and last day. */
+function parseCustomRange(value) {
+  const match = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(String(value));
+  if (!match) return null;
+  const length = Math.round((parseDate(match[2]) - parseDate(match[1])) / (24 * HOUR_MS)) + 1;
+  return length >= 1 ? { numDays: clampDays(length), endDate: match[2] } : null;
+}
+
 /** "/Blog/My-Post/?utm=x" and "https://www.site.com/blog/my-post" both become "/blog/my-post". */
 function normalizePath(input) {
   let p = String(input || '').trim();
@@ -305,6 +313,11 @@ module.exports = ({ strapi }) => ({
       const firstIncomplete = data.metadata?.firstIncompleteDate;
       return firstIncomplete ? isoDate(addDays(parseDate(firstIncomplete), -1)) : isoDate(addDays(today, -1));
     }).catch(() => fallback);
+  },
+
+  /** Length and last day of the requested period: a custom range, or the latest N days. */
+  async period(days) {
+    return parseCustomRange(days) || { numDays: clampDays(days), endDate: await this.lastCompleteDate() };
   },
 
   async inspectUrl(inspectionUrl) {
@@ -619,15 +632,33 @@ module.exports = ({ strapi }) => ({
     });
   },
 
+  /**
+   * How fresh Google's data is ("Last update" on the GSC screen): the end of the newest hour
+   * Search Console has data for. Null when it can't be read.
+   */
+  async lastDataUpdate() {
+    if (!this.status().gsc) return null;
+    const { cacheMs } = this.getConfig();
+    return cached('lastDataUpdate', Math.min(cacheMs, 15 * 60 * 1000), async () => {
+      const { rows } = await this.gscHourly({ type: 'web' });
+      const newest = Math.max(...rows.map((r) => Date.parse(r.keys[0])));
+      return Number.isFinite(newest) ? new Date(Math.min(newest + HOUR_MS, Date.now())).toISOString() : null;
+    }).catch(() => null);
+  },
+
+  async getReport(query = {}) {
+    const report = await this.buildReport(query); // first: a refresh clears the cache
+    return { ...report, dataUpdatedAt: await this.lastDataUpdate() };
+  },
+
   /** Totals (current + previous period) and the daily trend, for the selected type and filters. */
-  async getReport({ days, type, filters, refresh } = {}) {
+  async buildReport({ days, type, filters, refresh } = {}) {
     if (isHourly(days)) return this.getHourlyReport({ type, filters, refresh });
-    const numDays = clampDays(days);
     if (refresh) this.clearCache();
     const { cacheMs } = this.getConfig();
     const status = this.status();
     const q = parseReportQuery({ type, filters });
-    const endDate = await this.lastCompleteDate();
+    const { numDays, endDate } = await this.period(days);
     const range = dateRanges(numDays, endDate);
     const base = { status, dateRange: range, searchType: q.searchType, filters: q.filters };
     if (!status.gsc) return { ...base, errors: {}, summary: {}, trend: [], generatedAt: new Date().toISOString() };
@@ -703,36 +734,13 @@ module.exports = ({ strapi }) => ({
     });
   },
 
-  /**
-   * Search types that actually have data in Search Console for this period
-   * (GSC has no "list types" call, so each type is asked for its totals).
-   */
-  async getSearchTypes({ days } = {}) {
-    const numDays = clampDays(days);
-    if (!this.status().gsc) return { types: [], errors: {} };
-    const { cacheMs } = this.getConfig();
-    const endDate = await this.lastCompleteDate();
-    const range = dateRanges(numDays, endDate);
-    return cached(`searchTypes:${numDays}:${endDate}`, cacheMs, async () => {
-      const results = await Promise.all(
-        SEARCH_TYPES.map((type) =>
-          this.gsc({ type, startDate: range.startDate, endDate: range.endDate }, 1)
-            .then((rows) => ({ type, ...metricsOf(rows[0]) }))
-            .catch(() => null)
-        )
-      );
-      return { types: results.filter((t) => t && t.impressions > 0), errors: {} };
-    });
-  },
-
   /** One tab of the report: rows grouped by query, page, country, device, search appearance or date. */
   async getReportTable({ days, type, filters, dimension } = {}) {
     const dim = TABLE_DIMENSIONS.includes(dimension) ? dimension : 'query';
     if (isHourly(days)) return this.getHourlyTable({ type, filters, dimension: dim });
-    const numDays = clampDays(days);
     const { cacheMs } = this.getConfig();
     const q = parseReportQuery({ type, filters });
-    const endDate = await this.lastCompleteDate();
+    const { numDays, endDate } = await this.period(days);
     const range = dateRanges(numDays, endDate);
     if (!this.status().gsc) return { dimension: dim, rows: [], errors: {} };
 
@@ -811,12 +819,11 @@ module.exports = ({ strapi }) => ({
   /* ---------------------------------------------------------- one page */
 
   async getPageDetail({ path, url, days } = {}) {
-    const numDays = clampDays(days);
     const cleanPath = normalizePath(path || url);
     const { cacheMs, websiteUrl } = this.getConfig();
     const inspectionUrl = url && /^https?:\/\//i.test(url) ? url : websiteUrl ? `${websiteUrl}${cleanPath}` : null;
 
-    const endDate = await this.lastCompleteDate();
+    const { numDays, endDate } = await this.period(days);
     return cached(`page:${numDays}:${endDate}:${cleanPath}`, cacheMs, () =>
       this.buildPageDetail(numDays, cleanPath, inspectionUrl, endDate)
     );

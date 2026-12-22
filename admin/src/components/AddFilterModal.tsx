@@ -27,16 +27,15 @@ interface AddFilterModalProps {
   dimension: FilterDimension | null;
   onClose: () => void;
   onAdd: (filter: ReportFilter) => void;
-  /** Current report period and search type: the value list is loaded from GSC for these. */
+  /** Current report period: the value list is loaded from GSC for it. */
   days: string;
-  searchType: string;
 }
 
 /**
  * "+ Add filter" dialog, like Search Console's. The values to pick from are the ones
  * Search Console reports for the current period — nothing is hard-coded here.
  */
-export const AddFilterModal = ({ dimension: chosen, onClose, onAdd, days, searchType }: AddFilterModalProps) => {
+export const AddFilterModal = ({ dimension: chosen, onClose, onAdd, days }: AddFilterModalProps) => {
   const { get } = useFetchClient();
   const open = chosen != null;
   const dimension: FilterDimension = chosen ?? 'query';
@@ -60,7 +59,7 @@ export const AddFilterModal = ({ dimension: chosen, onClose, onAdd, days, search
     setLoadingValues(true);
     setValuesError(null);
     setValues([]);
-    get(`/${PLUGIN_ID}/report/table?dimension=${dimension}&days=${days}&type=${searchType}`)
+    get(`/${PLUGIN_ID}/report/table?dimension=${dimension}&days=${days}`)
       .then((res: any) => {
         if (cancelled) return;
         const data = res.data.data;
@@ -76,7 +75,7 @@ export const AddFilterModal = ({ dimension: chosen, onClose, onAdd, days, search
     return () => {
       cancelled = true;
     };
-  }, [open, dimension, days, searchType]);
+  }, [open, dimension, days]);
 
   // Country, device and search appearance are fixed values in GSC: pick one of them.
   const pickOnly = dimension === 'country' || dimension === 'device' || dimension === 'searchAppearance';
