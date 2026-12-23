@@ -137,9 +137,9 @@ export const filterLabel = (f: ReportFilter): string => {
   const op = OPERATORS.find((o) => o.value === f.operator)?.label.toLowerCase() ?? f.operator;
   const value =
     f.dimension === 'country'
-      ? countryName(f.expression)
+      ? f.expression.split(',').map(countryName).join(', ')
       : f.dimension === 'device'
-        ? f.expression.toUpperCase()
+        ? f.expression.toUpperCase().split(',').join(', ')
         : f.expression;
   return `${dim} ${op}: ${value}`;
 };

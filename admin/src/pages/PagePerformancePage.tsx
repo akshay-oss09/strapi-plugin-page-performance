@@ -111,6 +111,9 @@ const fmtHour = (iso: string) =>
 
 const ROWS_PER_PAGE = [10, 25, 50, 100];
 
+// How often the open screen asks the server for newer data (the server keeps "Last update" for 15 minutes).
+const AUTO_REFRESH_MS = 15 * 60 * 1000;
+
 // Number colours of the metric columns, as in Search Console.
 const CELL_COLORS: Partial<Record<MetricKey, string>> = {
   clicks: '#1a73e8',
@@ -120,6 +123,20 @@ const CELL_COLORS: Partial<Record<MetricKey, string>> = {
 };
 
 /* ------------------------------------------------------------------ small pieces */
+
+/** "Last update: 4.5 hours ago", recounted every minute; hovering shows the exact time. */
+const LastUpdate = ({ at }: { at: string }) => {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((n) => n + 1), 60 * 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <Typography variant="omega" textColor="neutral600" title={`Search Console has data up to ${fmtHour(at)}`}>
+      Last update: {timeAgo(at)}
+    </Typography>
+  );
+};
 
 const SetupHelp = ({ email }: { email: string | null }) => (
   <Box background="neutral0" hasRadius shadow="tableShadow" padding={6}>
@@ -308,15 +325,18 @@ const PagePerformancePage = () => {
   const filtersParam = encodeURIComponent(JSON.stringify(filters));
   const query = `days=${days}&filters=${filtersParam}`;
 
-  const loadReport = async (refresh = false) => {
+  // `silent` = background auto-refresh: no spinners, and what is on screen stays if it fails.
+  const loadReport = async (refresh = false, silent = false) => {
     try {
-      refresh ? setRefreshing(true) : setLoading(true);
-      setLoadError(null);
+      if (!silent) {
+        refresh ? setRefreshing(true) : setLoading(true);
+        setLoadError(null);
+      }
       const res = await get(`/${PLUGIN_ID}/report?${query}${refresh ? '&refresh=true' : ''}`);
       setReport(res.data.data);
       return true;
     } catch (err: any) {
-      setLoadError(err?.message || 'Failed to load page performance');
+      if (!silent) setLoadError(err?.message || 'Failed to load page performance');
       return false;
     } finally {
       setLoading(false);
@@ -327,14 +347,14 @@ const PagePerformancePage = () => {
   // Only the latest table request may update the table (tabs can be switched mid-request).
   const tableRequest = useRef(0);
 
-  const loadTable = async () => {
+  const loadTable = async (silent = false) => {
     const request = ++tableRequest.current;
     try {
-      setTableLoading(true);
+      if (!silent) setTableLoading(true);
       const res = await get(`/${PLUGIN_ID}/report/table?${query}&dimension=${tab}`);
       if (request === tableRequest.current) setTable(res.data.data);
     } catch (err: any) {
-      if (request !== tableRequest.current) return;
+      if (silent || request !== tableRequest.current) return;
       setTable({
         dimension: tab,
         rows: [],
@@ -353,6 +373,13 @@ const PagePerformancePage = () => {
     loadTable();
   }, [query, tab]);
 
+  useEffect(() => {
+    const id = window.setInterval(async () => {
+      if (await loadReport(false, true)) loadTable(true);
+    }, AUTO_REFRESH_MS);
+    return () => window.clearInterval(id);
+  }, [query, tab]);
+
   useEffect(() => setPageIndex(0), [query, tab, tableSearch, sort, pageSize]);
   useEffect(() => {
     setSort(tab === 'date' ? { key: 'key', desc: true } : { key: 'clicks', desc: true });
@@ -365,6 +392,13 @@ const PagePerformancePage = () => {
 
   const addFilter = (f: ReportFilter) =>
     setFilters((list) => [...list.filter((x) => !(x.dimension === f.dimension && x.operator === f.operator)), f]);
+
+  // As in Search Console, the last selected metric stays on: the chart is never empty.
+  const toggleMetric = (key: MetricKey) =>
+    setActive((a) => {
+      const next = { ...a, [key]: !a[key] };
+      return Object.values(next).some(Boolean) ? next : a;
+    });
 
   /* ---- derived */
 
@@ -585,9 +619,7 @@ const PagePerformancePage = () => {
                     )}
                     {(loading || refreshing) && <GscLoader size={20} />}
                   </Flex>
-                  <Typography variant="omega" textColor="neutral600">
-                    {report.dataUpdatedAt && `Last update: ${timeAgo(report.dataUpdatedAt)}`}
-                  </Typography>
+                  {report.dataUpdatedAt && <LastUpdate at={report.dataUpdatedAt} />}
                 </Flex>
 
                 {/* ---- metric tiles + chart */}
@@ -604,7 +636,7 @@ const PagePerformancePage = () => {
                         value={formatNumber(s.clicks)}
                         color={METRIC_COLORS.clicks}
                         active={active.clicks}
-                        onToggle={() => setActive((a) => ({ ...a, clicks: !a.clicks }))}
+                        onToggle={() => toggleMetric('clicks')}
                         change={(on) => <Change value={s.clicksChange} color={on ? '#fff' : undefined} />}
                       />
                       <MetricCard
@@ -612,12 +644,7 @@ const PagePerformancePage = () => {
                         value={formatNumber(s.impressions)}
                         color={METRIC_COLORS.impressions}
                         active={active.impressions}
-                        onToggle={() =>
-                          setActive((a) => ({
-                            ...a,
-                            impressions: !a.impressions,
-                          }))
-                        }
+                        onToggle={() => toggleMetric('impressions')}
                         change={(on) => <Change value={s.impressionsChange} color={on ? '#fff' : undefined} />}
                       />
                       <MetricCard
@@ -625,7 +652,7 @@ const PagePerformancePage = () => {
                         value={formatPercent(s.ctr, 1)}
                         color={METRIC_COLORS.ctr}
                         active={active.ctr}
-                        onToggle={() => setActive((a) => ({ ...a, ctr: !a.ctr }))}
+                        onToggle={() => toggleMetric('ctr')}
                         change={(on) => <Change value={s.ctrChange} suffix=" pts" color={on ? '#fff' : undefined} />}
                       />
                       <MetricCard
@@ -633,27 +660,26 @@ const PagePerformancePage = () => {
                         value={formatPosition(s.position)}
                         color={METRIC_COLORS.position}
                         active={active.position}
-                        onToggle={() => setActive((a) => ({ ...a, position: !a.position }))}
+                        onToggle={() => toggleMetric('position')}
                         change={(on) => (
                           <Change value={s.positionChange} invert suffix="" color={on ? '#fff' : undefined} />
                         )}
                       />
                     </Box>
-                    {/* 24 hours is already hourly; Daily/Weekly/Monthly only applies to longer ranges */}
-                    {!hourly && (
-                      <Box padding={4} minWidth="140px">
-                        <SingleSelect
-                          aria-label="Chart granularity"
-                          value={granularity}
-                          onChange={(v: string | number) => setGranularity(v as Granularity)}
-                          size="S"
-                        >
-                          <SingleSelectOption value="daily">Daily</SingleSelectOption>
-                          <SingleSelectOption value="weekly">Weekly</SingleSelectOption>
-                          <SingleSelectOption value="monthly">Monthly</SingleSelectOption>
-                        </SingleSelect>
-                      </Box>
-                    )}
+                    {/* As in GSC: "24 hours" is hourly only; longer ranges are daily, weekly or monthly */}
+                    <Box padding={4} minWidth="140px">
+                      <SingleSelect
+                        aria-label="Chart granularity"
+                        value={hourly ? 'hourly' : granularity}
+                        onChange={(v: string | number) => setGranularity(v as Granularity)}
+                        size="S"
+                      >
+                        <SingleSelectOption value="hourly" disabled={!hourly}>Hourly</SingleSelectOption>
+                        <SingleSelectOption value="daily" disabled={hourly}>Daily</SingleSelectOption>
+                        <SingleSelectOption value="weekly" disabled={hourly}>Weekly</SingleSelectOption>
+                        <SingleSelectOption value="monthly" disabled={hourly}>Monthly</SingleSelectOption>
+                      </SingleSelect>
+                    </Box>
                   </Flex>
                   <Box padding={4} paddingTop={6}>
                     <TrendChart data={chartData} series={activeSeries} height={300} />

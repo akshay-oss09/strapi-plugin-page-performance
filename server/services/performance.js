@@ -17,6 +17,20 @@ const TABLE_DIMENSIONS = ['query', 'page', 'country', 'device', 'searchAppearanc
 const FILTER_DIMENSIONS = ['query', 'page', 'country', 'device', 'searchAppearance'];
 const FILTER_OPERATORS = ['contains', 'equals', 'notContains', 'notEquals', 'includingRegex', 'excludingRegex'];
 
+const DEVICES = ['DESKTOP', 'MOBILE', 'TABLET'];
+
+/**
+ * GSC only combines filters with AND, so "any of these" needs one filter: a regex for
+ * countries; for devices (GSC rejects the regex) "not the one left out". Null = all ticked.
+ */
+function toGscFilter(f) {
+  if (!['country', 'device'].includes(f.dimension) || f.operator !== 'equals' || !f.expression.includes(',')) return f;
+  const values = f.expression.split(',').filter((v) => /^[A-Za-z]+$/.test(v));
+  if (f.dimension === 'country') return { ...f, operator: 'includingRegex', expression: `(?i)^(${values.join('|')})$` };
+  const left = DEVICES.filter((d) => !values.includes(d));
+  return left.length ? { ...f, operator: 'notEquals', expression: left[0] } : null;
+}
+
 /** Validates ?type=&filters=[...] from the admin UI into a GSC request fragment. */
 function parseReportQuery({ type, filters } = {}) {
   const searchType = SEARCH_TYPES.includes(type) ? type : 'web';
@@ -38,11 +52,16 @@ function parseReportQuery({ type, filters } = {}) {
         f.expression.trim() !== ''
     )
     .slice(0, 10)
-    .map((f) => ({ dimension: f.dimension, operator: f.operator, expression: f.expression.trim().slice(0, 500) }));
+    // 2000 leaves room for every country ticked at once.
+    .map((f) => ({ dimension: f.dimension, operator: f.operator, expression: f.expression.trim().slice(0, 2000) }));
+  const gscFilters = clean.map(toGscFilter).filter(Boolean);
   return {
     searchType,
     filters: clean,
-    body: { type: searchType, ...(clean.length ? { dimensionFilterGroups: [{ groupType: 'and', filters: clean }] } : {}) },
+    body: {
+      type: searchType,
+      ...(gscFilters.length ? { dimensionFilterGroups: [{ groupType: 'and', filters: gscFilters }] } : {}),
+    },
   };
 }
 
