@@ -5,7 +5,7 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Box, Button, Flex, Loader, Typography } from '@strapi/design-system';
 import { ArrowClockwise, ArrowRight, ChartCircle, WarningCircle } from '@strapi/icons';
-import { useFetchClient } from '@strapi/admin/strapi-admin';
+import { useFetchClient } from '@strapi/strapi/admin';
 import { useNavigate } from 'react-router-dom';
 import { Change } from './Change';
 import {

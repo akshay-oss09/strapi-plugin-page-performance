@@ -37,7 +37,7 @@ import {
   Plus,
   Search,
 } from '@strapi/icons';
-import { Layouts, Page, useFetchClient } from '@strapi/admin/strapi-admin';
+import { Layouts, Page, useFetchClient } from '@strapi/strapi/admin';
 import { Change } from '../components/Change';
 import { GscLoader } from '../components/GscLoader';
 import { MetricCard } from '../components/MetricCard';
@@ -628,7 +628,7 @@ const PagePerformancePage = () => {
                         label="Total clicks"
                         help={{
                           term: 'Total clicks',
-                          text: 'is how many times a user clicked through to your site. How this is counted depends on the search result type.',
+                          text: 'counts the clicks from Google search results to your website. What counts as a click varies with the type of result.',
                           link: 'https://support.google.com/webmasters/answer/7042828',
                         }}
                         value={formatNumber(s.clicks)}
@@ -641,7 +641,7 @@ const PagePerformancePage = () => {
                         label="Total impressions"
                         help={{
                           term: 'Total impressions',
-                          text: 'is how many times a user saw a link to your site in search results. This is calculated differently for images and other search result types, depending on whether or not the result was scrolled into view.',
+                          text: 'counts how often a link to your website was shown in search results. For images and some other result types, the link may need to be scrolled into view to count.',
                           link: 'https://support.google.com/webmasters/answer/7042828',
                         }}
                         value={formatNumber(s.impressions)}
@@ -654,7 +654,7 @@ const PagePerformancePage = () => {
                         label="Average CTR"
                         help={{
                           term: 'Average click-through rate (CTR)',
-                          text: 'is the percentage of impressions that resulted in a click.',
+                          text: 'is clicks divided by impressions: of the times your links were shown, how often they were clicked.',
                         }}
                         value={formatPercent(s.ctr, 1)}
                         color={METRIC_COLORS.ctr}
@@ -666,7 +666,7 @@ const PagePerformancePage = () => {
                         label="Average position"
                         help={{
                           term: 'Average position',
-                          text: 'is the average position of your site in search results, based on its highest position whenever it appeared in a search. Individual page position is available in the table below the chart. Position determination can be complicated by features such as carousels or Knowledge Panels.',
+                          text: 'is where your website typically ranked, using its highest result in each search. Lower is better. The table below the chart shows it per page and per query.',
                           link: 'https://support.google.com/webmasters/answer/7042828',
                         }}
                         value={formatPosition(s.position)}

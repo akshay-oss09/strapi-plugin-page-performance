@@ -1,10 +1,8 @@
-'use strict';
+import controllers from './controllers';
+import routes from './routes';
+import performance from './services/performance';
 
-const controllers = require('./controllers');
-const routes = require('./routes');
-const performance = require('./services/performance');
-
-module.exports = {
+export default {
   config: {
     default: {
       // Google Search Console property, exactly as shown in GSC:

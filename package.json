@@ -1,15 +1,71 @@
 {
   "name": "strapi-plugin-page-performance",
   "version": "1.0.0",
-  "description": "Google Search Console page performance inside the Strapi admin.",
-  "private": true,
+  "description": "Google Search Console clicks, impressions, CTR and rankings inside the Strapi admin.",
+  "keywords": [
+    "strapi",
+    "strapi-plugin",
+    "google-search-console",
+    "seo",
+    "analytics"
+  ],
+  "license": "MIT",
+  "author": "OpenSpace Services Pvt. Ltd.",
+  "contributors": [
+    {
+      "name": "Priyanka Patil"
+    }
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/akshay-oss09/strapi-plugin-page-performance.git"
+  },
+  "bugs": {
+    "url": "https://github.com/akshay-oss09/strapi-plugin-page-performance/issues"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    "./strapi-admin": {
+      "source": "./admin/src/index.ts",
+      "import": "./dist/admin/index.mjs",
+      "require": "./dist/admin/index.js",
+      "default": "./dist/admin/index.js"
+    },
+    "./strapi-server": {
+      "source": "./server/src/index.js",
+      "import": "./dist/server/index.mjs",
+      "require": "./dist/server/index.js",
+      "default": "./dist/server/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "strapi-plugin build",
+    "watch": "strapi-plugin watch",
+    "verify": "strapi-plugin verify",
+    "prepublishOnly": "npm run build && npm run verify"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1"
+  },
+  "devDependencies": {
+    "@strapi/sdk-plugin": "^6.1.1"
+  },
+  "peerDependencies": {
+    "@strapi/design-system": "^2.0.0",
+    "@strapi/icons": "^2.0.0",
+    "@strapi/strapi": "^5.0.0",
+    "react": "^18.0.0",
+    "react-dom": "^18.0.0",
+    "react-router-dom": "^6.0.0",
+    "styled-components": "^6.0.0"
+  },
   "strapi": {
     "kind": "plugin",
     "name": "page-performance",
     "displayName": "Page Performance",
     "description": "Search clicks, impressions, CTR and rankings per page, from Google Search Console."
-  },
-  "peerDependencies": {
-    "@strapi/strapi": "^5.0.0"
   }
 }

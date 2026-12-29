@@ -1,6 +1,4 @@
-'use strict';
-
-const { parseServiceAccount, googlePost } = require('../google');
+import { parseServiceAccount, googlePost } from '../google';
 
 const PLUGIN = 'plugin::page-performance';
 const GSC_LABEL = 'Google Search Console';
@@ -237,7 +235,7 @@ function titleFromPath(path) {
 
 /* ------------------------------------------------------------------ service */
 
-module.exports = ({ strapi }) => ({
+export default ({ strapi }) => ({
   getConfig() {
     const cfg = strapi.config.get(PLUGIN) || {};
     const account = parseServiceAccount({
@@ -968,5 +966,4 @@ module.exports = ({ strapi }) => ({
   },
 });
 
-module.exports.normalizePath = normalizePath;
-module.exports.buildPath = buildPath;
+export { normalizePath, buildPath };

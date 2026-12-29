@@ -1,12 +1,10 @@
-'use strict';
-
 /**
  * Minimal Google API client for a service account (no googleapis dependency):
  * signs an RS256 JWT, exchanges it for an access token, and calls
  * the Search Console APIs with it.
  */
 
-const crypto = require('crypto');
+import crypto from 'crypto';
 
 const SCOPES = 'https://www.googleapis.com/auth/webmasters.readonly';
 
@@ -104,4 +102,4 @@ async function googlePost(account, url, body, label) {
   return data;
 }
 
-module.exports = { parseServiceAccount, getAccessToken, googlePost };
+export { parseServiceAccount, getAccessToken, googlePost };

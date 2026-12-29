@@ -10,7 +10,7 @@ import {
   TextInput,
   Typography,
 } from '@strapi/design-system';
-import { useFetchClient } from '@strapi/admin/strapi-admin';
+import { useFetchClient } from '@strapi/strapi/admin';
 import { PLUGIN_ID } from '../utils/format';
 import {
   FILTER_DIMENSIONS,

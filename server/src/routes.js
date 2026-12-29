@@ -1,13 +1,11 @@
-'use strict';
-
 /**
  * Admin routes, served under /page-performance/*.
- * Admin routes require a logged-in admin by default; the policy makes that explicit.
+ * Every signed-in admin user can use them.
  * Never add `auth: false` here — these responses contain your Search Console data.
  */
 const adminOnly = { policies: ['admin::isAuthenticatedAdmin'] };
 
-module.exports = {
+export default {
   admin: {
     type: 'admin',
     routes: [

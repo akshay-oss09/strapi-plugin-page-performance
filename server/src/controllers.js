@@ -1,8 +1,6 @@
-'use strict';
-
 const service = (strapi) => strapi.plugin('page-performance').service('performance');
 
-module.exports = {
+export default {
   performance: ({ strapi }) => ({
     /** GET /page-performance/status — which Google sources are configured (no secrets). */
     async status(ctx) {
