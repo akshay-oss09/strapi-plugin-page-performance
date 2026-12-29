@@ -75,6 +75,11 @@ const metricsOf = (r = {}) => ({
 /* ---- "24 hours" range: GSC hourly data (dataState HOURLY_ALL, grouped by hour, Pacific time keys) */
 const HOUR_MS = 60 * 60 * 1000;
 const isHourly = (days) => String(days) === '24h';
+// Google adds hours all day, so hourly results are kept only briefly to stay close to its screen.
+const HOURLY_CACHE_MS = 5 * 60 * 1000;
+// The GSC screen runs a few hours past the last hour the API sends (it omits empty hours), and
+// usually ends about this far behind the current time. An estimate: the API doesn't say.
+const GSC_SCREEN_LAG_MS = 3 * HOUR_MS;
 
 /** Sums GSC rows: clicks/impressions added, CTR recomputed, position weighted by impressions. */
 function aggregate(rows) {
@@ -95,16 +100,18 @@ function aggregate(rows) {
 }
 
 /**
- * The 24-hour window, like the GSC screen: it ends at the latest hour Google reports
- * (the first incomplete hour when there is one); hours from that one on are partial.
+ * The 24-hour window, like the GSC screen: it ends GSC_SCREEN_LAG_MS before now, or at the
+ * latest hour the API reports (`reportedEnd`) if that is later. Hours from the first
+ * incomplete one on are partial.
  */
 function hourWindow(rows, metadata) {
   const incomplete = metadata?.firstIncompleteHour ? Date.parse(metadata.firstIncompleteHour) : null;
   const times = rows.map((r) => Date.parse(r.keys[0])).filter((t) => !Number.isNaN(t));
-  let end = Math.max(-Infinity, ...times, incomplete ?? -Infinity);
-  if (!Number.isFinite(end)) end = Math.floor(Date.now() / HOUR_MS) * HOUR_MS - HOUR_MS;
+  const screenEnd = Math.floor((Date.now() - GSC_SCREEN_LAG_MS) / HOUR_MS) * HOUR_MS;
+  const reportedEnd = Math.max(-Infinity, ...times, incomplete ?? -Infinity);
+  const end = Math.max(reportedEnd, screenEnd);
   const start = end - 23 * HOUR_MS;
-  return { start, end, prevStart: start - 24 * HOUR_MS, incomplete };
+  return { start, end, reportedEnd, prevStart: start - 24 * HOUR_MS, incomplete };
 }
 
 function hourlyDateRange(w) {
@@ -652,16 +659,16 @@ module.exports = ({ strapi }) => ({
   },
 
   /**
-   * How fresh Google's data is ("Last update" on the GSC screen): the end of the newest hour
-   * Search Console has data for. Null when it can't be read.
+   * How fresh Google's data is ("Last update" on the GSC screen): the end of the latest hour
+   * Search Console has reported, counting hours without impressions. Null when it can't be read.
    */
   async lastDataUpdate() {
     if (!this.status().gsc) return null;
     const { cacheMs } = this.getConfig();
-    return cached('lastDataUpdate', Math.min(cacheMs, 15 * 60 * 1000), async () => {
-      const { rows } = await this.gscHourly({ type: 'web' });
-      const newest = Math.max(...rows.map((r) => Date.parse(r.keys[0])));
-      return Number.isFinite(newest) ? new Date(Math.min(newest + HOUR_MS, Date.now())).toISOString() : null;
+    return cached('lastDataUpdate', Math.min(cacheMs, HOURLY_CACHE_MS), async () => {
+      const { rows, metadata } = await this.gscHourly({ type: 'web' });
+      if (!rows.length) return null;
+      return new Date(Math.min(hourWindow(rows, metadata).reportedEnd + HOUR_MS, Date.now())).toISOString();
     }).catch(() => null);
   },
 
@@ -722,7 +729,7 @@ module.exports = ({ strapi }) => ({
       return { ...base, dateRange: { days: 1, hourly: true }, errors: {}, summary: {}, trend: [], generatedAt: new Date().toISOString() };
     }
     const { cacheMs } = this.getConfig();
-    return cached(`hourly:${JSON.stringify(q.body)}`, Math.min(cacheMs, 15 * 60 * 1000), async () => {
+    return cached(`hourly:${JSON.stringify(q.body)}`, Math.min(cacheMs, HOURLY_CACHE_MS), async () => {
       try {
         const { rows, metadata } = await this.gscHourly(q.body);
         const w = hourWindow(rows, metadata);
@@ -788,10 +795,13 @@ module.exports = ({ strapi }) => ({
     if (!this.status().gsc) return { dimension: dim, rows: [], errors: {} };
     const q = parseReportQuery({ type, filters });
     const { cacheMs } = this.getConfig();
-    return cached(`hourlyTable:${dim}:${JSON.stringify(q.body)}`, Math.min(cacheMs, 15 * 60 * 1000), async () => {
+    return cached(`hourlyTable:${dim}:${JSON.stringify(q.body)}`, Math.min(cacheMs, HOURLY_CACHE_MS), async () => {
       const errors = {};
       let rows = [];
       try {
+        if (dim === 'searchAppearance') {
+          return { dimension: dim, rows: await this.hourlySearchAppearance(q.body), errors };
+        }
         // Days are derived from the hour keys (GSC's own Pacific-time dates).
         const { rows: raw, metadata } = await this.gscHourly(q.body, dim === 'date' ? undefined : dim);
         const w = hourWindow(raw, metadata);
@@ -811,6 +821,36 @@ module.exports = ({ strapi }) => ({
       }
       return { dimension: dim, rows, errors };
     });
+  },
+
+  /**
+   * Search appearance over 24 hours. GSC can't group it together with hours, so: list the
+   * appearances on their own, then total each one's hours inside the window.
+   */
+  async hourlySearchAppearance(body) {
+    const all = await this.gscHourly(body);
+    const w = hourWindow(all.rows, all.metadata);
+    // Hour keys carry GSC's Pacific-time offset, so their date part is the date GSC expects.
+    const dates = all.rows
+      .filter((r) => Date.parse(r.keys[0]) >= w.start && Date.parse(r.keys[0]) <= w.end)
+      .map((r) => r.keys[0].slice(0, 10))
+      .sort();
+    if (!dates.length) return [];
+
+    const appearances = await this.gsc(
+      { ...body, startDate: dates[0], endDate: dates[dates.length - 1], dimensions: ['searchAppearance'] },
+      500
+    );
+
+    const rows = [];
+    for (const { keys } of appearances) {
+      const only = { dimension: 'searchAppearance', operator: 'equals', expression: keys[0] };
+      const filters = [...(body.dimensionFilterGroups?.[0].filters || []), only];
+      const hours = await this.gscHourly({ ...body, dimensionFilterGroups: [{ groupType: 'and', filters }] });
+      const inWindow = hours.rows.filter((r) => Date.parse(r.keys[0]) >= w.start && Date.parse(r.keys[0]) <= w.end);
+      if (inWindow.length) rows.push({ key: keys[0], ...aggregate(inWindow) });
+    }
+    return rows.sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions);
   },
 
   /** Sorts the Days tab and labels Pages-tab rows with their Strapi entry. */

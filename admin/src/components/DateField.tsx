@@ -126,10 +126,11 @@ export const DateField = ({
         style={{
           margin: 0,
           minWidth: 0,
-          padding: '0 6px 4px 12px',
+          // Thicken the border itself when focused: a box-shadow ignores the legend's gap
+          // and draws a line through the label. Padding shrinks by 1px so nothing shifts.
+          padding: active ? '0 5px 3px 11px' : '0 6px 4px 12px',
           borderRadius: 4,
-          border: `1px solid ${color}`,
-          boxShadow: active ? `inset 0 0 0 1px ${color}` : 'none',
+          border: `${active ? 2 : 1}px solid ${color}`,
         }}
       >
         <legend style={{ padding: '0 4px' }}>

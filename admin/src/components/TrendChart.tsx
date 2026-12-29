@@ -15,6 +15,8 @@ interface TrendChartProps {
   data: TrendPoint[];
   series: Series[];
   height?: number;
+  /** One point per month: label points "Dec 2026" instead of a date. */
+  monthly?: boolean;
 }
 
 const PAD = { top: 16, right: 16, bottom: 28, left: 16 };
@@ -34,11 +36,29 @@ const niceStep = (max: number, whole: boolean) => {
   return step ?? Math.ceil(raw);
 };
 
+/** "Tue, Dec 29, 12:30–1:30 AM" for an hourly point, in the viewer's time zone (as GSC shows it). */
+const hourTitle = (iso: string) => {
+  const from = new Date(iso);
+  const to = new Date(from.getTime() + 60 * 60 * 1000);
+  const day = from.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const time = (d: Date) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const [start, end] = [time(from), time(to)];
+  // "7:30–8:30 AM"; both AM/PM are kept when they differ ("11:30 AM–12:30 PM").
+  return `${day}, ${start.slice(-2) === end.slice(-2) ? start.slice(0, -3) : start}–${end}`;
+};
+
+/** "UTC+05:30": the viewer's offset at that moment. */
+const utcOffset = (iso: string) => {
+  const minutes = -new Date(iso).getTimezoneOffset();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `UTC${minutes < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(minutes) / 60))}:${pad(Math.abs(minutes) % 60)}`;
+};
+
 /**
  * Multi-series line chart. Every series gets its own vertical scale (like
  * Search Console), so clicks and impressions are both readable on one chart.
  */
-export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
+export const TrendChart = ({ data, series, height = 260, monthly = false }: TrendChartProps) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   const [hoverIndex, setHover] = useState<number | null>(null);
@@ -78,11 +98,16 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
   const padBottom = hourly ? 40 : PAD.bottom;
   const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
   const shortDate = (iso: string) =>
-    new Date(iso).toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', year: '2-digit' });
+    // A plain date is read as local midnight, so it never shifts to the day before.
+    new Date(iso.includes('T') ? iso : `${iso}T00:00:00`).toLocaleDateString('en-US', {
+      month: 'numeric',
+      day: 'numeric',
+      year: '2-digit',
+    });
+  const monthName = (iso: string) =>
+    new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
   const tooltipTitle = (p: TrendPoint) =>
-    `${hourly ? `${formatDay(p.date.slice(0, 10), true)}, ${timeOf(p.date)}` : formatDay(p.date, true)}${
-      p.partial ? ' (partial)' : ''
-    }`;
+    `${hourly ? hourTitle(p.date) : monthly ? monthName(p.date) : formatDay(p.date, true)}${p.partial ? ' (partial)' : ''}`;
 
   // Like Search Console: one metric has a left axis, two have left and right, three or more have none.
   const showAxes = series.length <= 2;
@@ -121,13 +146,16 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
       last = i;
     });
     // Mark the real data points when the series has gaps, so single points stay visible.
-    const sparse = nums.length < values.length;
+    // A single point has no line to draw, so it needs a marker too.
+    const sparse = nums.length < values.length || values.length === 1;
     return { s, values, y, d, dashed, sparse, step };
   });
 
   // Evenly spaced axis labels: as many as fit (about one per 80px), up to 12
   const labelCount = Math.min(12, Math.max(2, Math.floor(chartW / (hourly ? 80 : 90))));
-  const labelEvery = Math.max(1, Math.ceil(data.length / labelCount));
+  // Like Search Console, label every hour of the 24 when there is room for them all.
+  const everyHour = hourly && chartW / (data.length - 1) >= 58;
+  const labelEvery = everyHour ? 1 : Math.max(1, Math.ceil(data.length / labelCount));
 
   const onMove = (e: MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -185,18 +213,20 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
           })}
 
         {data.map((d, i) =>
-          // skip a label that would collide with the always-shown last one
-          (i % labelEvery === 0 && data.length - 1 - i >= labelEvery / 2) || i === data.length - 1 ? (
+          // Skip a label that would collide with the always-shown last one. Measured in pixels:
+          // the last label is right-aligned, so it takes up its whole width to the left.
+          everyHour || (i % labelEvery === 0 && x(data.length - 1) - x(i) >= 90) || i === data.length - 1 ? (
             <text
               key={d.date}
               x={x(i)}
               y={hourly ? height - 24 : height - 8}
               fontSize={11}
-              textAnchor={i === 0 ? 'start' : i === data.length - 1 ? 'end' : 'middle'}
+              // All centred when every hour is shown, so the end labels don't crowd their neighbours.
+              textAnchor={everyHour ? 'middle' : i === 0 ? 'start' : i === data.length - 1 ? 'end' : 'middle'}
               fill="currentColor"
               opacity={0.6}
             >
-              {hourly ? timeOf(d.date) : formatDay(d.date)}
+              {hourly ? timeOf(d.date) : monthly ? monthName(d.date) : shortDate(d.date)}
               {hourly && i === 0 && (
                 <tspan x={x(i)} dy={14}>
                   {shortDate(d.date)}
@@ -245,6 +275,11 @@ export const TrendChart = ({ data, series, height = 260 }: TrendChartProps) => {
           <Typography variant="pi" fontWeight="bold" textColor="neutral800" tag="p">
             {tooltipTitle(data[hover])}
           </Typography>
+          {hourly && (
+            <Typography variant="pi" textColor="neutral600" tag="p">
+              {utcOffset(data[hover].date)}
+            </Typography>
+          )}
           {lines.map(({ s, values }) => (
             <Flex key={s.key} justifyContent="space-between" gap={4} paddingTop={1}>
               <Flex gap={2} alignItems="center">

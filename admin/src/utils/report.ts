@@ -25,7 +25,7 @@ export interface Report {
   summary: Summary;
   trend: TrendPoint[];
   generatedAt: string;
-  /** End of the newest hour Search Console has data for. */
+  /** End of the latest hour Search Console has reported. */
   dataUpdatedAt: string | null;
 }
 
@@ -156,18 +156,20 @@ export const timeAgo = (iso: string): string => {
 
 const startOfWeek = (iso: string) => {
   const d = new Date(`${iso}T00:00:00`);
-  const day = (d.getDay() + 6) % 7; // Monday = 0
-  d.setDate(d.getDate() - day);
+  d.setDate(d.getDate() - d.getDay()); // weeks start on Sunday, as in GSC
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-/** Groups daily points into weeks (Mon) or months, like the GSC Daily/Weekly/Monthly menu. */
+/**
+ * Groups daily points into weeks (Sunday first) or months, like the GSC Daily/Weekly/Monthly menu.
+ * A week is labelled with its first day inside the selected range.
+ */
 export const groupTrend = (trend: TrendPoint[], granularity: Granularity): TrendPoint[] => {
   if (granularity === 'daily') return trend;
   const buckets = new Map<string, { date: string; c: number; i: number; pw: number }>();
   for (const p of trend) {
     const key = granularity === 'weekly' ? startOfWeek(p.date) : `${p.date.slice(0, 7)}-01`;
-    const b = buckets.get(key) ?? { date: key, c: 0, i: 0, pw: 0 };
+    const b = buckets.get(key) ?? { date: granularity === 'weekly' ? p.date : key, c: 0, i: 0, pw: 0 };
     b.c += p.clicks ?? 0;
     b.i += p.impressions ?? 0;
     b.pw += (p.position ?? 0) * (p.impressions ?? 0);

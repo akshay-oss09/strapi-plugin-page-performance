@@ -111,8 +111,8 @@ const fmtHour = (iso: string) =>
 
 const ROWS_PER_PAGE = [10, 25, 50, 100];
 
-// How often the open screen asks the server for newer data (the server keeps "Last update" for 15 minutes).
-const AUTO_REFRESH_MS = 15 * 60 * 1000;
+// How often the open screen asks the server for newer data.
+const AUTO_REFRESH_MS = 5 * 60 * 1000;
 
 // Number colours of the metric columns, as in Search Console.
 const CELL_COLORS: Partial<Record<MetricKey, string>> = {
@@ -523,13 +523,6 @@ const PagePerformancePage = () => {
       <Page.Title>Performance</Page.Title>
       <Layouts.Header
         title="Performance"
-        subtitle={
-          !report
-            ? 'Google Search Console'
-            : hourly && report.dateRange.startHour && report.dateRange.endHour
-              ? `${fmtHour(report.dateRange.startHour)} – ${fmtHour(report.dateRange.endHour)} · Google Search Console`
-              : `${formatDay(report.dateRange.startDate)} – ${formatDay(report.dateRange.endDate, true)} · Google Search Console`
-        }
         primaryAction={
           <Flex gap={2}>
             <Button variant="tertiary" startIcon={<Download />} onClick={exportExcel} loading={exporting} disabled={!report || loading || Boolean(notConfigured)}>
@@ -633,6 +626,11 @@ const PagePerformancePage = () => {
                     >
                       <MetricCard
                         label="Total clicks"
+                        help={{
+                          term: 'Total clicks',
+                          text: 'is how many times a user clicked through to your site. How this is counted depends on the search result type.',
+                          link: 'https://support.google.com/webmasters/answer/7042828',
+                        }}
                         value={formatNumber(s.clicks)}
                         color={METRIC_COLORS.clicks}
                         active={active.clicks}
@@ -641,6 +639,11 @@ const PagePerformancePage = () => {
                       />
                       <MetricCard
                         label="Total impressions"
+                        help={{
+                          term: 'Total impressions',
+                          text: 'is how many times a user saw a link to your site in search results. This is calculated differently for images and other search result types, depending on whether or not the result was scrolled into view.',
+                          link: 'https://support.google.com/webmasters/answer/7042828',
+                        }}
                         value={formatNumber(s.impressions)}
                         color={METRIC_COLORS.impressions}
                         active={active.impressions}
@@ -649,6 +652,10 @@ const PagePerformancePage = () => {
                       />
                       <MetricCard
                         label="Average CTR"
+                        help={{
+                          term: 'Average click-through rate (CTR)',
+                          text: 'is the percentage of impressions that resulted in a click.',
+                        }}
                         value={formatPercent(s.ctr, 1)}
                         color={METRIC_COLORS.ctr}
                         active={active.ctr}
@@ -657,6 +664,11 @@ const PagePerformancePage = () => {
                       />
                       <MetricCard
                         label="Average position"
+                        help={{
+                          term: 'Average position',
+                          text: 'is the average position of your site in search results, based on its highest position whenever it appeared in a search. Individual page position is available in the table below the chart. Position determination can be complicated by features such as carousels or Knowledge Panels.',
+                          link: 'https://support.google.com/webmasters/answer/7042828',
+                        }}
                         value={formatPosition(s.position)}
                         color={METRIC_COLORS.position}
                         active={active.position}
@@ -682,7 +694,12 @@ const PagePerformancePage = () => {
                     </Box>
                   </Flex>
                   <Box padding={4} paddingTop={6}>
-                    <TrendChart data={chartData} series={activeSeries} height={300} />
+                    <TrendChart
+                      data={chartData}
+                      series={activeSeries}
+                      height={300}
+                      monthly={!hourly && granularity === 'monthly'}
+                    />
                   </Box>
                   <Box paddingLeft={4} paddingRight={4} paddingBottom={4}>
                     <Typography variant="pi" textColor="neutral500">
@@ -745,6 +762,18 @@ const PagePerformancePage = () => {
                         startAction={<Search />}
                         value={tableSearch}
                         onChange={(e: ChangeEvent<HTMLInputElement>) => setTableSearch(e.target.value)}
+                        endAction={
+                          tableSearch ? (
+                            <button
+                              type="button"
+                              aria-label="Clear search"
+                              onClick={() => setTableSearch('')}
+                              style={{ display: 'flex', padding: 4, border: 0, background: 'none', cursor: 'pointer' }}
+                            >
+                              <Cross width="12px" height="12px" />
+                            </button>
+                          ) : undefined
+                        }
                         size="S"
                       />
                     </Box>

@@ -1,7 +1,17 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Box, Flex, Typography } from '@strapi/design-system';
+import { Question } from '@strapi/icons';
+
+/** Text behind a tile's "?" icon, as in Search Console. */
+export interface MetricHelp {
+  term: string;
+  text: string;
+  /** Adds a "Learn more" link. */
+  link?: string;
+}
 
 interface MetricCardProps {
+  help?: MetricHelp;
   label: string;
   value: string;
   change?: (onColor: boolean) => ReactNode;
@@ -19,8 +29,53 @@ const Checkbox = ({ checked, color }: { checked: boolean; color: string }) => (
   </svg>
 );
 
+/** The "?" on a tile: its explanation shows while the pointer (or keyboard focus) is on it. */
+const HelpIcon = ({ help, color }: { help: MetricHelp; color: string }) => {
+  const [open, setOpen] = useState(false);
+
+  return (
+    // The box is a child of this wrapper, so the pointer can move into it and reach the link.
+    <div
+      style={{ position: 'absolute', right: 10, bottom: 10, zIndex: open ? 3 : 'auto' }}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOpen(false)}
+      onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
+    >
+      <button
+        type="button"
+        aria-label={`About ${help.term}`}
+        aria-expanded={open}
+        onClick={() => setOpen(true)} // touch screens have no hover
+        style={{ display: 'flex', padding: 4, border: 0, background: 'none', cursor: 'help', color }}
+      >
+        <Question width="16px" height="16px" fill="currentColor" />
+      </button>
+      {open && (
+        <Box position="absolute" style={{ top: '100%', left: 0, width: 280, textAlign: 'left' }}>
+          <Box background="neutral0" shadow="popupShadow" hasRadius padding={4}>
+            <Typography variant="omega" textColor="neutral800" tag="p">
+              <b>{help.term}</b> {help.text}
+            </Typography>
+            {help.link && (
+              <Box paddingTop={3}>
+                <a href={help.link} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'none' }}>
+                  <Typography variant="sigma" textColor="neutral600">
+                    Learn more
+                  </Typography>
+                </a>
+              </Box>
+            )}
+          </Box>
+        </Box>
+      )}
+    </div>
+  );
+};
+
 /** Search Console–style KPI tile: solid colour while its line is shown on the chart. */
-export const MetricCard = ({ label, value, change, color, active, onToggle }: MetricCardProps) => {
+export const MetricCard = ({ label, value, change, color, active, onToggle, help }: MetricCardProps) => {
   const toggleable = Boolean(onToggle);
   const filled = !toggleable || Boolean(active);
   const text = filled ? '#fff' : undefined;
@@ -53,9 +108,10 @@ export const MetricCard = ({ label, value, change, color, active, onToggle }: Me
     cursor: toggleable ? 'pointer' : 'default',
     transition: 'background 120ms ease',
     minHeight: 110,
+    height: '100%',
   };
 
-  return toggleable ? (
+  const card = toggleable ? (
     <Box
       tag="button"
       type="button"
@@ -72,6 +128,14 @@ export const MetricCard = ({ label, value, change, color, active, onToggle }: Me
   ) : (
     <Box padding={5} width="100%" style={style}>
       {body}
+    </Box>
+  );
+
+  // The icon sits beside the tile, not inside it: a button can't contain another button.
+  return (
+    <Box position="relative">
+      {card}
+      {help && <HelpIcon help={help} color={filled ? '#fff' : '#8e8ea9'} />}
     </Box>
   );
 };
